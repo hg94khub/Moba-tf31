@@ -102,6 +102,14 @@ export interface AuthMeResponse {
   adminHashInvalid?: boolean;
 }
 
+export interface PlayerMeResponse {
+  username: string;
+  role: UserRole;
+  coupons: number;
+  unlockedSkins: string[];
+  recentPurchases: SkinPurchaseRecord[];
+}
+
 export interface AdminStatusResponse {
   configured: boolean;
   envManaged: boolean;

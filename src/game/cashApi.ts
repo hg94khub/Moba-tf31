@@ -6,6 +6,7 @@ import {
   type AuthUser,
   type CashTopUpRequest,
   type CashWsEvent,
+  type PlayerMeResponse,
   type PlayerWalletSnapshot,
   type SkinPurchaseRecord,
 } from './cashCatalog';
@@ -329,6 +330,10 @@ async function apiFetch<T>(
 // ==================== Unified Auth API ====================
 export function fetchAuthMe(token?: string | null): Promise<AuthMeResponse> {
   return apiFetch<AuthMeResponse>('/api/auth/me', { token });
+}
+
+export function fetchMe(token?: string | null): Promise<PlayerMeResponse> {
+  return apiFetch<PlayerMeResponse>('/api/me', { token });
 }
 
 export function registerUser(input: {

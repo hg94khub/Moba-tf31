@@ -17,6 +17,7 @@ import {
   fetchAdminRequests,
   fetchAuthMe,
   fetchHudLayout,
+  fetchMe,
   loginUser,
   logoutUser,
   purchaseSkinRequest,
@@ -35,6 +36,7 @@ import {
   upsertRequest,
 } from './game/cashCatalog';
 import { MobaGameEngine } from './game/engine';
+import type { BuildPresetId, LobbyLaneId } from './game/heroSelect';
 import {
   type HudLayoutState,
   createPresetLayout,
@@ -44,7 +46,18 @@ import {
   saveCachedHudLayout,
   saveTouchControlsPref,
 } from './game/hudLayout';
-import { loadSelectedSkins, saveSelectedSkins, type SelectedSkinMap } from './game/skins';
+import {
+  clearLastUsername,
+  ensureGuestId,
+  patchPlayerPrefs,
+  readPlayerPrefs,
+} from './game/playerPrefs';
+import {
+  getHeroSkins,
+  loadSelectedSkins,
+  saveSelectedSkins,
+  type SelectedSkinMap,
+} from './game/skins';
 import type { Difficulty, HeroId, HudSnapshot } from './game/types';
 
 function emptyWallet(playerId = 'guest'): PlayerWalletSnapshot {
@@ -63,11 +76,35 @@ export default function App() {
   const engineRef = useRef<MobaGameEngine | null>(null);
   const realtimeRef = useRef<CashRealtimeClient | null>(null);
 
+  const initialPrefsRef = useRef<ReturnType<typeof readPlayerPrefs> | null>(null);
+  if (initialPrefsRef.current === null) {
+    initialPrefsRef.current = readPlayerPrefs();
+  }
+  const initialPrefs = initialPrefsRef.current;
+
   const [snap, setSnap] = useState<HudSnapshot | null>(null);
-  const [selectedHero, setSelectedHero] = useState<HeroId>('gunner');
-  const [selectedSkins, setSelectedSkins] = useState<SelectedSkinMap>(() => loadSelectedSkins());
-  const [difficulty, setDifficulty] = useState<Difficulty>('medium');
-  const [muted, setMuted] = useState(false);
+  const [selectedHero, setSelectedHero] = useState<HeroId>(() => initialPrefs.heroId ?? 'gunner');
+  const [selectedSkins, setSelectedSkins] = useState<SelectedSkinMap>(() => {
+    const base = loadSelectedSkins();
+    if (
+      initialPrefs.heroId &&
+      initialPrefs.skinId &&
+      getHeroSkins(initialPrefs.heroId).some((s) => s.id === initialPrefs.skinId)
+    ) {
+      return { ...base, [initialPrefs.heroId]: initialPrefs.skinId };
+    }
+    return base;
+  });
+  const [preferredLane, setPreferredLane] = useState<LobbyLaneId>(() => initialPrefs.lane ?? 'mid');
+  const [preferredBuildPreset, setPreferredBuildPreset] = useState<BuildPresetId | undefined>(
+    () => initialPrefs.buildPreset
+  );
+  const [difficulty, setDifficulty] = useState<Difficulty>(() => initialPrefs.botDifficulty ?? 'medium');
+  const [muted, setMuted] = useState<boolean>(() =>
+    typeof initialPrefs.soundEnabled === 'boolean' ? !initialPrefs.soundEnabled : false
+  );
+  const [lastUsername, setLastUsername] = useState<string>(() => initialPrefs.lastUsername ?? '');
+  const [guestId, setGuestId] = useState<string | null>(() => initialPrefs.guestId ?? null);
   const [shopOpen, setShopOpen] = useState(false);
   const [scoreboardOpen, setScoreboardOpen] = useState(false);
 
@@ -91,7 +128,9 @@ export default function App() {
   // Mobile Touch Controls & customizable HUD Layout Editor state
   const [touchControlsEnabled, setTouchControlsEnabled] = useState<boolean>(() => {
     const saved = loadTouchControlsPref();
-    return saved !== null ? saved : isTouchPreferredDevice();
+    if (saved !== null) return saved;
+    if (typeof initialPrefs.touchEnabled === 'boolean') return initialPrefs.touchEnabled;
+    return isTouchPreferredDevice();
   });
   const [layoutEditorOpen, setLayoutEditorOpen] = useState(false);
   const [hudLayout, setHudLayout] = useState<HudLayoutState>(() => {
@@ -102,9 +141,10 @@ export default function App() {
   authUserRef.current = authUser;
   const authTokenRef = useRef<string | null>(null);
   authTokenRef.current = authToken;
+  const sessionEpochRef = useRef(0);
 
   const gateOpen = !authUser && !isGuest;
-  const activePlayerId = authUser?.userId ?? 'guest_preview';
+  const activePlayerId = authUser?.userId ?? guestId ?? 'guest_preview';
 
   // Mount Three.js engine once
   useEffect(() => {
@@ -113,6 +153,7 @@ export default function App() {
       setSnap(nextSnap);
     });
     engine.setTouchMode(touchControlsEnabled);
+    engine.audio.setMuted(muted);
     engineRef.current = engine;
 
     return () => {
@@ -228,10 +269,12 @@ export default function App() {
     });
     realtimeRef.current = client;
 
+    const bootEpoch = sessionEpochRef.current;
+
     // Restore HttpOnly cookie session (on same-origin preview) & read admin setup status
     fetchAuthMe(null)
       .then((me) => {
-        if (!active) return;
+        if (!active || sessionEpochRef.current !== bootEpoch) return;
         setAdminConfigured(me.adminConfigured);
         setAdminSetupEnabled(Boolean(me.adminSetupEnabled));
         setAdminHashInvalid(Boolean(me.adminHashInvalid));
@@ -241,7 +284,7 @@ export default function App() {
           if (me.user.role === 'admin') {
             fetchAdminRequests(null)
               .then((dash) => {
-                if (active) setAdminDashboard(dash);
+                if (active && sessionEpochRef.current === bootEpoch) setAdminDashboard(dash);
               })
               .catch(() => {
                 // ignore
@@ -254,6 +297,40 @@ export default function App() {
       })
       .finally(() => {
         if (active) setCheckingSession(false);
+      });
+
+    // Optional non-blocking sync with GET /api/me (silent fallback on 401/404/network error)
+    fetchMe(null)
+      .then((me) => {
+        if (!active || sessionEpochRef.current !== bootEpoch) return;
+        if (!me || typeof me.username !== 'string' || (me.role !== 'player' && me.role !== 'admin')) {
+          return;
+        }
+        setWallet((prev) => ({
+          ...prev,
+          couponBalance: typeof me.coupons === 'number' ? me.coupons : prev.couponBalance,
+          ownedSkins: Array.isArray(me.unlockedSkins) ? me.unlockedSkins : prev.ownedSkins,
+          purchases:
+            Array.isArray(me.recentPurchases) && me.recentPurchases.length > 0
+              ? me.recentPurchases
+              : prev.purchases,
+        }));
+        setAuthUser((prev) => {
+          if (!prev || prev.username !== me.username) return prev;
+          return prev.role === me.role ? prev : { ...prev, role: me.role };
+        });
+        if (me.role === 'admin' && authUserRef.current?.username === me.username) {
+          fetchAdminRequests(null)
+            .then((dash) => {
+              if (active && sessionEpochRef.current === bootEpoch) setAdminDashboard(dash);
+            })
+            .catch(() => {
+              // silent fallback
+            });
+        }
+      })
+      .catch(() => {
+        // Silent fallback on 401 / 404 / network error — never block UI or show error
       });
 
     return () => {
@@ -312,12 +389,33 @@ export default function App() {
     const next = !muted;
     setMuted(next);
     engineRef.current?.audio.setMuted(next);
+    patchPlayerPrefs({ soundEnabled: !next });
   };
 
   const handleUiClick = () => {
     engineRef.current?.audio.unlock();
     engineRef.current?.audio.uiSelect();
   };
+
+  const handleSelectHero = useCallback((heroId: HeroId) => {
+    setSelectedHero(heroId);
+    patchPlayerPrefs({ heroId, skinId: selectedSkins[heroId] ?? 'default' });
+  }, [selectedSkins]);
+
+  const handleSelectDifficulty = useCallback((nextDiff: Difficulty) => {
+    setDifficulty(nextDiff);
+    patchPlayerPrefs({ botDifficulty: nextDiff });
+  }, []);
+
+  const handleSelectLane = useCallback((lane: LobbyLaneId) => {
+    setPreferredLane(lane);
+    patchPlayerPrefs({ lane });
+  }, []);
+
+  const handleSelectBuildPreset = useCallback((buildPreset: BuildPresetId) => {
+    setPreferredBuildPreset(buildPreset);
+    patchPlayerPrefs({ buildPreset });
+  }, []);
 
   const handleSelectSkin = (heroId: HeroId, skinId: string) => {
     setSelectedSkins((prev) => {
@@ -326,6 +424,7 @@ export default function App() {
       saveSelectedSkins(next);
       return next;
     });
+    patchPlayerPrefs({ heroId, skinId });
   };
 
   const applyAuthenticatedSession = async (
@@ -333,10 +432,13 @@ export default function App() {
     token: string,
     nextWallet: PlayerWalletSnapshot
   ) => {
+    sessionEpochRef.current += 1;
     setIsGuest(false);
     setAuthUser(user);
     setAuthToken(token);
     setWallet(nextWallet);
+    setLastUsername(user.username);
+    patchPlayerPrefs({ lastUsername: user.username });
     realtimeRef.current?.setSessionToken(token);
     if (user.role === 'admin') {
       try {
@@ -373,19 +475,25 @@ export default function App() {
   };
 
   const handleEnterGuest = () => {
+    sessionEpochRef.current += 1;
+    const nextGuestId = ensureGuestId();
+    setGuestId(nextGuestId);
     setAuthUser(null);
     setAuthToken(null);
     setAdminDashboard(null);
     setAdminOpen(false);
-    setWallet(emptyWallet('guest_preview'));
+    setWallet(emptyWallet(nextGuestId));
     realtimeRef.current?.setSessionToken(null);
     setIsGuest(true);
   };
 
   const handleLogout = async () => {
+    sessionEpochRef.current += 1;
     const tok = authTokenRef.current;
     const hadUser = Boolean(authUserRef.current);
 
+    clearLastUsername();
+    setLastUsername('');
     setCashShopOpen(false);
     setAdminOpen(false);
     setShopOpen(false);
@@ -446,6 +554,7 @@ export default function App() {
     setTouchControlsEnabled((prev) => {
       const next = !prev;
       saveTouchControlsPref(next);
+      patchPlayerPrefs({ touchEnabled: next });
       return next;
     });
   };
@@ -589,6 +698,7 @@ export default function App() {
           onSetupAdmin={handleSetupAdmin}
           onEnterGuest={handleEnterGuest}
           onUiClick={handleUiClick}
+          defaultUsername={lastUsername}
         />
       )}
 
@@ -605,9 +715,13 @@ export default function App() {
             couponBalance={wallet.couponBalance}
             ownedSkins={wallet.ownedSkins}
             pendingRequestCount={pendingRequestCount}
-            onSelectHero={setSelectedHero}
+            initialLane={preferredLane}
+            initialBuildPreset={preferredBuildPreset}
+            onSelectHero={handleSelectHero}
             onSelectSkin={handleSelectSkin}
-            onSelectDifficulty={setDifficulty}
+            onSelectDifficulty={handleSelectDifficulty}
+            onSelectLane={handleSelectLane}
+            onSelectBuildPreset={handleSelectBuildPreset}
             onToggleMute={handleToggleMute}
             onOpenCashShop={(tab = 'topup') => {
               setCashShopTab(tab);

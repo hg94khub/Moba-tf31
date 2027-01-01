@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Eye,
   EyeOff,
@@ -38,6 +38,7 @@ interface AuthGateProps {
   onSetupAdmin: (username: string, password: string, setupKey: string) => Promise<void>;
   onEnterGuest: () => void;
   onUiClick?: () => void;
+  defaultUsername?: string;
 }
 
 export function AuthGate({
@@ -51,12 +52,20 @@ export function AuthGate({
   onSetupAdmin,
   onEnterGuest,
   onUiClick,
+  defaultUsername = '',
 }: AuthGateProps) {
   const [tab, setTab] = useState<AuthTab>('login');
   const [setupMode, setSetupMode] = useState(false);
 
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(defaultUsername);
+  const usernameTouchedRef = useRef(false);
   const [displayName, setDisplayName] = useState('');
+
+  useEffect(() => {
+    if (!usernameTouchedRef.current && defaultUsername && !username) {
+      setUsername(defaultUsername);
+    }
+  }, [defaultUsername, username]);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [setupKey, setSetupKey] = useState('');
@@ -394,7 +403,10 @@ export function AuthGate({
                         required
                         maxLength={32}
                         value={username}
-                        onChange={(e) => setUsername(e.target.value)}
+                        onChange={(e) => {
+                          usernameTouchedRef.current = true;
+                          setUsername(e.target.value);
+                        }}
                         placeholder={tab === 'register' || setupMode ? 'เช่น player_01 (a-z, 0-9)' : 'กรอกชื่อผู้ใช้'}
                         className="rounded-xl border border-slate-700/90 bg-slate-950/90 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-2 focus:outline-amber-400"
                       />

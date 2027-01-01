@@ -397,6 +397,27 @@ app.post('/api/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
+app.get('/api/me', (req, res) => {
+  const { token } = extractSessionToken(req);
+  const session = store.getSession(token);
+  if (!session) {
+    res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนใช้งาน' });
+    return;
+  }
+  try {
+    const wallet = store.getPlayerSnapshot(session.userId);
+    res.json({
+      username: session.username,
+      role: session.role,
+      coupons: wallet.couponBalance,
+      unlockedSkins: wallet.ownedSkins,
+      recentPurchases: wallet.purchases.slice(0, 20),
+    });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
 // ==================== Player Wallet & Cash Shop ====================
 app.get('/api/state', requireAuth, (req: AuthedRequest, res) => {
   try {

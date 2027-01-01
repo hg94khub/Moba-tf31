@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Coins,
@@ -66,6 +66,10 @@ interface StartMenuProps {
   onLogout: () => void;
   onStart: () => void;
   onUiClick?: () => void;
+  initialLane?: LobbyLaneId;
+  initialBuildPreset?: BuildPresetId;
+  onSelectLane?: (lane: LobbyLaneId) => void;
+  onSelectBuildPreset?: (preset: BuildPresetId) => void;
 }
 
 function heroIcon(id: HeroId, cls = 'w-4 h-4') {
@@ -98,14 +102,19 @@ export function StartMenu({
   onLogout,
   onStart,
   onUiClick,
+  initialLane,
+  initialBuildPreset,
+  onSelectLane,
+  onSelectBuildPreset,
 }: StartMenuProps) {
   const isAdmin = user?.role === 'admin';
   const [inspectSkill, setInspectSkill] = useState<InspectSkillKey>('q');
   const [previewMode, setPreviewMode] = useState<PreviewMode>('front');
-  const [selectedLane, setSelectedLane] = useState<LobbyLaneId>('mid');
-  const [selectedPreset, setSelectedPreset] = useState<BuildPresetId>(() =>
-    getHeroRecommendedPreset(selectedHero)
+  const [selectedLane, setSelectedLane] = useState<LobbyLaneId>(initialLane ?? 'mid');
+  const [selectedPreset, setSelectedPreset] = useState<BuildPresetId>(
+    () => initialBuildPreset ?? getHeroRecommendedPreset(selectedHero)
   );
+  const prevHeroRef = useRef<HeroId>(selectedHero);
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
@@ -119,10 +128,15 @@ export function StartMenu({
     return () => mq.removeEventListener('change', sync);
   }, []);
 
-  // Sync recommended build preset when player switches hero
+  // Sync recommended build preset only when player actively switches hero (preserve saved preset on mount)
   useEffect(() => {
-    setSelectedPreset(getHeroRecommendedPreset(selectedHero));
-  }, [selectedHero]);
+    if (prevHeroRef.current !== selectedHero) {
+      prevHeroRef.current = selectedHero;
+      const rec = getHeroRecommendedPreset(selectedHero);
+      setSelectedPreset(rec);
+      onSelectBuildPreset?.(rec);
+    }
+  }, [selectedHero, onSelectBuildPreset]);
 
   const activeIdx = Math.max(0, HERO_LIST.findIndex((h) => h.id === selectedHero));
   const activeHero = HERO_LIST[activeIdx] ?? HERO_LIST[0];
@@ -188,6 +202,7 @@ export function StartMenu({
   const handleSelectLane = (lane: LobbyLaneId) => {
     if (lane !== selectedLane) {
       setSelectedLane(lane);
+      onSelectLane?.(lane);
       onUiClick?.();
     }
   };
@@ -195,6 +210,7 @@ export function StartMenu({
   const handleSelectPreset = (preset: BuildPresetId) => {
     if (preset !== selectedPreset) {
       setSelectedPreset(preset);
+      onSelectBuildPreset?.(preset);
       onUiClick?.();
     }
   };
