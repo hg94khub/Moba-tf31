@@ -1,0 +1,8 @@
+{
+  "name": "Remix ทดสอบกราฟฟิค   ศึกป้อมปราการ FPS (First-Person MOBA)",
+  "description": "เกมแนว MOBA 5v5 มุมมองบุคคลที่หนึ่งด้วย Three.js เลือกฮีโร่ 3 สาย ต่อสู้ 3 เลน ทำลายป้อมและ Nexus ศัตรู",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
